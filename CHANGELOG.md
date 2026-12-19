@@ -6,7 +6,7 @@ All notable changes to Relay are recorded here. The format follows [Keep a Chang
 
 ### Changed
 
-- NuGet package ID is now `abderrelmsd.Relay` (the `abderrelmsd.` prefix avoids clashes on nuget.org). Namespaces and assembly names are unchanged. Packages come from nuget.org, so the GitHub Packages feed and its sign-in are gone from `nuget.config` and CI.
+- NuGet package ID is now `Abderrelmsd.Relay` (the `Abderrelmsd.` prefix avoids clashes on nuget.org). Namespaces and assembly names are unchanged. Packages come from nuget.org, so the GitHub Packages feed and its sign-in are gone from `nuget.config` and CI.
 - Package version set to 0.3.0, the version the other packages in this set already depend on.
 
 ### Added
