@@ -2,7 +2,7 @@
 
 A persistent outbox for reliable asynchronous delivery. You enqueue a message; Relay stores it durably and delivers it to a named destination, with retries, backoff, circuit breaking, dead-lettering and per-key ordering.
 
-**Wolverine** performs the in-transaction hand-off when you use it; **Relay owns everything after that**: claiming, retrying, breaking, dead-lettering and ordering. Payloads are opaque bytes, and Relay never looks inside them.
+Enqueue inside your own Postgres transaction (`EnqueueInTransactionAsync`) or, with the **Relay.Wolverine** package, from a Wolverine handler; **Relay owns everything after that**: claiming, retrying, breaking, dead-lettering and ordering. Payloads are opaque bytes, and Relay never looks inside them.
 
 Use it for anything that must survive crashes and outages, such as emails, webhooks and calls to flaky systems.
 
@@ -23,7 +23,7 @@ services.AddRelayDispatcher();                             // the background del
 // Producer: durable, and idempotent by MessageId
 await outbox.EnqueueAsync(new RelayEnvelope { Destination = "email", Payload = bytes, OrderingKey = "user-42" });
 
-// Or through Wolverine, so the hand-off commits with your business transaction:
+// Or through Wolverine (the Relay.Wolverine package), so the hand-off commits with your business transaction:
 builder.UseWolverine(opts => opts.IncludeRelay());        // also reference WolverineFx.RuntimeCompilation, or pre-generate handler code
 await bus.PublishAsync(new EnqueueRelayMessage("email", bytes, OrderingKey: "user-42"));
 ```
@@ -60,6 +60,14 @@ Failed attempts are appended to an attempt log while a message is retried; succe
 
 On Postgres, enqueue inside your own transaction so the message commits with your data:
 `PostgresRelayStore.EnqueueInTransactionAsync(connection, transaction, message)`.
+
+## Several stores
+
+A product with several databases (one per cluster, say) keeps a Relay table in each: `AddRelayPostgresStore(dataSource, "schema.table")`
+once per database. One dispatcher drains them all; messages enqueued without a transaction go to the first store, and
+transactional ones go into whichever database their connection is on: `PostgresRelayStore.EnqueueInTransactionAsync(connection, transaction, message, table)`.
+The admin API lists, requeues and purges across stores and sums their stats. A store's table defaults to `relay_messages`;
+`SchemaSql` gives the DDL for its own name.
 
 ## Stores
 
