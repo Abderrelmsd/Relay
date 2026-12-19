@@ -9,7 +9,7 @@ Use it for anything that must survive crashes and outages, such as emails, webho
 ## Install
 
 ```bash
-dotnet add package Relay
+dotnet add package abderrelmsd.Relay
 ```
 
 ## Quick start

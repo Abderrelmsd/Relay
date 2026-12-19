@@ -2,7 +2,7 @@
   <PropertyGroup>
     <RepositoryUrl>https://github.com/Abderrelmsd/Relay</RepositoryUrl>
     <PackageProjectUrl>https://github.com/Abderrelmsd/Relay</PackageProjectUrl>
-    <PackageId>Relay</PackageId>
+    <PackageId>abderrelmsd.Relay</PackageId>
     <Description>Persistent outbox for reliable async delivery: Wolverine enqueue handoff, then claiming, retry, circuit breaking, dead-lettering and per-key ordering owned by Relay.</Description>
     <PackageTags>dotnet;csharp;outbox;reliable-messaging;retries;dead-letter;wolverine</PackageTags>
     <RootNamespace>Relay</RootNamespace>
