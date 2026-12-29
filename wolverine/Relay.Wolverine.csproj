@@ -8,7 +8,7 @@
     <RootNamespace>Relay</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="WolverineFx" Version="6.41.0" />
+    <PackageReference Include="WolverineFx" Version="7.4.3" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\src\Relay.csproj" />
