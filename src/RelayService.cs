@@ -21,52 +21,14 @@ internal sealed class RelayOutbox(IEnumerable<IRelayStore> stores, TimeProvider 
     }
 }
 
-/// <summary>Per-destination circuit breaker (per process): consecutive transient failures open it; after the break one probe message is admitted.</summary>
-internal sealed class DestinationBreakers(IOptions<RelayOptions> options, TimeProvider time)
+/// <summary>The destinations whose breaker state this pass must consult the store for: those that were not clean at the start, plus any that failed since.</summary>
+internal sealed class PassCircuits(IReadOnlySet<string> tripped)
 {
-    private sealed class State { public int Failures; public DateTimeOffset? OpenedAt; public bool Probing; }
-    private readonly ConcurrentDictionary<string, State> _states = new();
-    private readonly RelayOptions _o = options.Value;
+    private readonly ConcurrentDictionary<string, byte> _extra = new();
 
-    public IReadOnlySet<string> OpenDestinations()
-    {
-        if (_o.CircuitFailureThreshold <= 0) return new HashSet<string>();
-        var now = time.GetUtcNow();
-        return _states.Where(kv => { lock (kv.Value) return kv.Value.OpenedAt is { } o && (now < o + _o.CircuitBreakDuration || kv.Value.Probing); }).Select(kv => kv.Key).ToHashSet();
-    }
+    public bool Contains(string destination) => tripped.Contains(destination) || _extra.ContainsKey(destination);
 
-    /// <summary>True if delivery may proceed. In half-open state only one probe is admitted.</summary>
-    public bool TryAcquire(string destination)
-    {
-        if (_o.CircuitFailureThreshold <= 0) return true;
-        var s = _states.GetOrAdd(destination, _ => new State());
-        lock (s)
-        {
-            if (s.OpenedAt is null) return true;
-            if (time.GetUtcNow() < s.OpenedAt + _o.CircuitBreakDuration || s.Probing) return false;
-            s.Probing = true;
-            return true;
-        }
-    }
-
-    public void Success(string destination)
-    {
-        if (!_states.TryGetValue(destination, out var s)) return;
-        lock (s) { s.Failures = 0; s.OpenedAt = null; s.Probing = false; }
-    }
-
-    public void Failure(string destination)
-    {
-        if (_o.CircuitFailureThreshold <= 0) return;
-        var s = _states.GetOrAdd(destination, _ => new State());
-        lock (s)
-        {
-            s.Probing = false;
-            if (s.OpenedAt is not null || ++s.Failures >= _o.CircuitFailureThreshold) s.OpenedAt = time.GetUtcNow();
-        }
-    }
-
-    public bool IsOpen(string destination) => OpenDestinations().Contains(destination);
+    public void Add(string destination) => _extra.TryAdd(destination, 0);
 }
 
 /// <summary>One claim-and-deliver pass. Exposed so hosts/tests can drive delivery deterministically; <see cref="RelayDispatcher"/> loops it.</summary>
@@ -95,18 +57,21 @@ internal sealed class RelayProcessor(IEnumerable<IRelayStore> stores, IEnumerabl
     // Each store (one per database, say) is claimed and delivered in turn; circuit breakers are shared, as destinations are.
     private async Task<int> ProcessStoreAsync(IRelayStore store, CancellationToken ct)
     {
-        var claimed = await store.ClaimAsync(_worker, _o.BatchSize, _o.LeaseDuration, time.GetUtcNow(), breakers.OpenDestinations(), ct);
+        var snapshot = await breakers.SnapshotAsync(ct);
+        // The snapshot is a start-of-pass view. A failure during the pass adds its destination to the local set, so the rest of the batch asks the store before delivering.
+        var circuits = new PassCircuits(snapshot.Tripped);
+        var claimed = await store.ClaimAsync(_worker, _o.BatchSize, _o.LeaseDuration, time.GetUtcNow(), snapshot.Blocked, ct);
         if (claimed.Count == 0) return 0;
 
         var handled = 0;
         await Parallel.ForEachAsync(claimed, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, _o.MaxConcurrency), CancellationToken = ct }, async (m, token) =>
         {
-            if (await Deliver(store, m, token)) Interlocked.Increment(ref handled);
+            if (await Deliver(store, m, circuits, token)) Interlocked.Increment(ref handled);
         });
         return handled;
     }
 
-    private async Task<bool> Deliver(IRelayStore store, RelayMessage m, CancellationToken ct)
+    private async Task<bool> Deliver(IRelayStore store, RelayMessage m, PassCircuits circuits, CancellationToken ct)
     {
         var destination = _resolved.GetOrAdd(m.Destination, name => _all.FirstOrDefault(d => d.Name == name) ?? _all.FirstOrDefault(d => d.Handles(name)));
         if (destination is null)
@@ -116,7 +81,8 @@ internal sealed class RelayProcessor(IEnumerable<IRelayStore> stores, IEnumerabl
             await store.ReleaseAsync(m.Id, _worker, ct);
             return false;
         }
-        if (!breakers.TryAcquire(m.Destination))
+        // Only a destination that is not fully closed needs the shared store: a closed circuit admits everything, and the snapshot was taken this pass.
+        if (circuits.Contains(m.Destination) && !await breakers.TryAcquireAsync(m.Destination, ct))
         {
             await store.ReleaseAsync(m.Id, _worker, ct); // circuit open: not the message's fault
             return false;
@@ -126,7 +92,7 @@ internal sealed class RelayProcessor(IEnumerable<IRelayStore> stores, IEnumerabl
         try
         {
             await destination.DeliverAsync(m, ct);
-            breakers.Success(m.Destination);
+            if (circuits.Contains(m.Destination)) await breakers.SuccessAsync(m.Destination, ct);
             await store.CompleteAsync(m.Id, _worker, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -136,14 +102,15 @@ internal sealed class RelayProcessor(IEnumerable<IRelayStore> stores, IEnumerabl
         }
         catch (RelayPermanentFailureException ex)
         {
-            breakers.Success(m.Destination); // the destination answered; the message is at fault
+            if (circuits.Contains(m.Destination)) await breakers.SuccessAsync(m.Destination, ct); // the destination answered; the message is at fault
             await store.DeadLetterAsync(m.Id, _worker, Record(m, started, ex), ct);
             logger.LogWarning(ex, "Message {Id} to {Destination} dead-lettered: permanent failure", m.Id, m.Destination);
             await NotifyDeadLettered(destination, m, ex.Message);
         }
         catch (Exception ex)
         {
-            breakers.Failure(m.Destination);
+            circuits.Add(m.Destination);
+            await breakers.FailureAsync(m.Destination, ct);
             var attempt = Record(m, started, ex);
             if (m.Attempts >= _o.MaxAttempts)
             {

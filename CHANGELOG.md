@@ -4,7 +4,16 @@ All notable changes to Relay are recorded here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Added
+
+- `IBreakerStore`: circuit-breaker state is behind an abstraction. `InMemoryBreakerStore` is the default and keeps the previous per-process behaviour.
+- `PostgresBreakerStore` and `AddRelayPostgresBreakers`: breaker state shared by every instance, with an atomically claimed probe slot that expires after `LeaseDuration`.
+- `BreakerSnapshot`: one read of the breaker state per pass, so a closed destination costs no extra store call.
+
 ### Changed
+
+- The package version is 0.5.0.
+- `DestinationBreakers` (internal) is now asynchronous and goes through `IBreakerStore`.
 
 - Requires .NET 11 (was .NET 10), with the newest stable libraries; the package version is 0.4.0.
 - `Relay.Wolverine` uses Wolverine 7.

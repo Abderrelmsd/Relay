@@ -48,9 +48,20 @@ Messages with the same `(Destination, OrderingKey)` are delivered strictly in th
 
 ## Circuit breaker
 
-Relay tracks consecutive transient failures per destination name (per process). At `CircuitFailureThreshold` it stops claiming that destination for `CircuitBreakDuration`, releases blocked messages without counting an attempt, and then lets one probe through. Permanent failures do not count against the destination.
+Relay tracks consecutive transient failures per destination name. By default the state is per process; see [Shared breaker state](#shared-breaker-state). At `CircuitFailureThreshold` it stops claiming that destination for `CircuitBreakDuration`, releases blocked messages without counting an attempt, and then lets one probe through. Permanent failures do not count against the destination.
 
 A destination can serve a whole family of names through `Handles(name)`, for example `webhook:{endpointId}`, so each name gets its own breaker and ordering scope.
+
+### Shared breaker state
+
+With several dispatcher instances, per-process breakers open after about `threshold x instances` failures and probe once per instance. `AddRelayPostgresBreakers(dataSource)` (call it before `AddRelay`) moves the state to Postgres, so every instance sees the same failure count, the time the circuit opened and the probe slot:
+
+- a failing destination opens after `CircuitFailureThreshold` failures across the whole cluster;
+- after the break, one instance at a time holds the probe slot, claimed with a single conditional `UPDATE`;
+- a probe slot that is never released (the holder crashed) is free again after `LeaseDuration`;
+- a closed destination costs no extra query per message: each pass reads one snapshot of the breaker table, and only destinations that are not clean are checked individually.
+
+Create the table once with `PostgresBreakerStore.EnsureSchemaAsync()` or apply `PostgresBreakerStore.SchemaFor("relay_breakers")` in a migration. The store uses the time the calling process passes in, so keep instance clocks within a few seconds of each other. Implement `IBreakerStore` to keep the state somewhere else.
 
 ## Dead letters
 

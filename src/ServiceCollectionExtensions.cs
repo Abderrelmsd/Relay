@@ -19,6 +19,7 @@ public static class ServiceCollectionExtensions
         if (configure is not null) o.Configure(configure);
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<IRelayStore, InMemoryRelayStore>();
+        services.TryAddSingleton<IBreakerStore, InMemoryBreakerStore>();
         services.TryAddSingleton<DestinationBreakers>();
         services.TryAddSingleton<IRelayOutbox, RelayOutbox>();
         services.TryAddSingleton<IRelayProcessor, RelayProcessor>();
@@ -48,6 +49,17 @@ public static class ServiceCollectionExtensions
         var memory = services.Where(d => d.ServiceType == typeof(IRelayStore) && d.ImplementationType == typeof(InMemoryRelayStore)).ToList();
         foreach (var d in memory) services.Remove(d);
         services.AddSingleton<IRelayStore>(new PostgresRelayStore(dataSource, table));
+        return services;
+    }
+
+    /// <summary>
+    /// Keeps circuit-breaker state in Postgres so every instance shares one failure count, open time and probe slot. Call before <see cref="AddRelay"/>.
+    /// Run <see cref="PostgresBreakerStore.EnsureSchemaAsync"/> (or apply <see cref="PostgresBreakerStore.SchemaFor"/> in a migration) once.
+    /// </summary>
+    public static IServiceCollection AddRelayPostgresBreakers(this IServiceCollection services, NpgsqlDataSource dataSource, string table = PostgresBreakerStore.DefaultTable)
+    {
+        services.RemoveAll<IBreakerStore>();
+        services.AddSingleton<IBreakerStore>(sp => new PostgresBreakerStore(dataSource, sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<RelayOptions>>(), table));
         return services;
     }
 
